@@ -61,3 +61,34 @@ print(rbind(original = summary(p_orig), fast = summary(p_fast)))
 print(ks.test(p_orig, p_fast))
 cat("Mean |p_orig - p_fast| =", abs(mean(p_orig) - mean(p_fast)),
     "(should be within Monte Carlo error)\n")
+# DEFENSIVE EDGE TESTING ----
+safe_run <- function(f, ...) {
+    warns <- character()
+    out <- tryCatch(
+        withCallingHandlers(
+            { f(...); "OK" },
+            warning = function(w) {
+                warns <<- c(warns, conditionMessage(w))
+                invokeRestart("muffleWarning")
+            }
+        ),
+        error = function(e) paste("ERROR:", conditionMessage(e))
+    )
+    if (length(warns)) out <- paste0(out, " [WARN: ", paste(warns, collapse = "; "), "]")
+    substr(out, 1, 90)    # keep the table readable
+}
+
+x_na <- replace(x, 10, NA)
+cases <- list(
+    "NA value in series"    = list(x = x_na),
+    "Character input"       = list(x = as.character(x)),
+    "Invalid B (negative)"  = list(x = x, B = -5)
+)
+
+edge_results <- data.frame(
+    case     = names(cases),
+    original = sapply(cases, function(a) do.call(safe_run, c(list(notrend_orig), a, list())) ),
+    fast     = sapply(cases, function(a) do.call(safe_run, c(list(notrend_fast), a, list())) ),
+    row.names = NULL
+)
+print(edge_results, right = FALSE)
