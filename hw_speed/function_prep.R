@@ -92,3 +92,62 @@ edge_results <- data.frame(
     row.names = NULL
 )
 print(edge_results, right = FALSE)
+
+
+# Running benchmarking
+# Original function
+set.seed(123)
+bm <- bench::mark(
+    original = {
+        set.seed(123)
+        notrend_orig(x, B = 2000)
+    },
+
+    version_1 = {
+        set.seed(123)
+        notrend_v1(x, B = 2000)
+    },
+
+    final_version = {
+        set.seed(123)
+        notrend_fast(x, B = 2000)
+    },
+
+    iterations = 5,
+
+    check = FALSE
+)
+
+# Extract benchmark results into df
+bm_summary <- data.frame(
+    expression = as.character(bm$expression),
+    median_seconds = as.numeric(bm$median),
+    itr_sec = bm$`itr/sec`,
+    memory_MB = as.numeric(bm$mem_alloc) / 1024^2
+)
+
+# Print results of benchmarking
+print(bm_summary)
+
+# Checking for speed improvements
+# Extract median runtimes in seconds
+times <- as.numeric(bm$median)
+cat(sprintf("V1 speedup:    %.1fx\n", times[1] / times[2]))
+cat(sprintf("Final speedup: %.1fx\n", times[1] / times[3]))
+cat(sprintf("Memory (final vs original): %.2fx\n",
+            as.numeric(bmmemalloc[3])/as.numeric(bmmem_alloc[1])))
+# Tradeoffs for small inputs
+x_small <- x[1:50]
+bm_small <- bench::mark(
+    original  = { set.seed(1); notrend_orig(x_small, B = 100) },
+    version_1 = { set.seed(1); notrend_v1(x_small, B = 100) },
+    final     = { set.seed(1); notrend_fast(x_small, B = 100) },
+    iterations = 20, check = FALSE
+)
+print(data.frame(
+    version        = as.character(bm_small$expression),
+    median_seconds = as.numeric(bm_small$median),
+    itr_sec        = bm_small$`itr/sec`,
+    mem_alloc_MB   = as.numeric(bm_small$mem_alloc) / 1024^2
+))
+
