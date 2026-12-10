@@ -40,3 +40,24 @@ tab <- summaryRprof("prof.out", memory = "both", lines = "show")
 head(tab$by.self, 10)
 head(tab$by.total, 15)
 print(head(tab$by.line, 10)) # Showing top source lines
+
+# EQUIVALENCES ----
+
+set.seed(123); res_orig <- notrend_orig(x, B = 2000)
+set.seed(123); res_v1   <- notrend_v1(x, B = 2000)
+stopifnot(isTRUE(all.equal(res_origp.value,  resv1p.value)),
+          isTRUE(all.equal(res_origstatistic,resv1statistic)))
+cat("v1 matches original exactly.\n")
+
+# Final version
+set.seed(123); res_fast <- notrend_fast(x, B = 2000)
+stopifnot(isTRUE(all.equal(res_origstatistic,resfaststatistic)))
+cat("Observed statistic: original =", res_orig$statistic,
+    "| fast =", res_fast$statistic, "\n")
+
+set.seed(42); p_orig <- replicate(40, notrend_orig(x, B = 500)$p.value)
+set.seed(42); p_fast <- replicate(40, notrend_fast(x, B = 500)$p.value)
+print(rbind(original = summary(p_orig), fast = summary(p_fast)))
+print(ks.test(p_orig, p_fast))
+cat("Mean |p_orig - p_fast| =", abs(mean(p_orig) - mean(p_fast)),
+    "(should be within Monte Carlo error)\n")
