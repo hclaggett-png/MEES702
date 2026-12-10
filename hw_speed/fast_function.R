@@ -1,89 +1,301 @@
-# Fast Function
-# add description here of the function and what it does
-
-.stmt_end <- function(src, start) {
-    depth <- 0; seen <- FALSE
-    for (i in start:length(src)) {
-        chars  <- strsplit(src[i], "")[[1]]
-        opens  <- sum(chars %in% c("(", "{"))
-        closes <- sum(chars %in% c(")", "}"))
-        depth  <- depth + opens - closes
-        if (opens + closes > 0) seen <- TRUE
-        if (seen && depth <= 0) return(i)
+# Fast Function - called notrend_fast()
+# Hannah Claggett - MEES 702
+# This notrend_fast() function is a replacement for funtimes::notrend_test()
+# Includes two optimization's: It calculates slope t-statistics all at once
+# As well as generates a fake series all at once through a matrix
+# lm() and arima.sim() were time consuming functions, these edits reduce lag by calling
+# R functions fewer times
+notrend_v1 <- function (x, B = 1000, test = c("t", "MK", "WAVK"), ar.method = "HVK",
+                        ar.order = NULL, ic = "BIC", factor.length = c("user.defined",
+                                                                       "adaptive.selection"), Window = NULL, q = 3/4, j = c(8:11))
+{
+    DNAME <- deparse(substitute(x)) # Checking inputs of function
+    if (NCOL(x) > 1 | !is.numeric(x)) {
+        stop("x is not a vector or univariate time series.")
     }
-    stop("Could not find the end of the statement starting at line ", start)
+    if (any(is.na(x))) {
+        stop("x contains missing values.")
+    }
+    x <- as.vector(x)
+    n <- length(x)
+    test <- match.arg(test)
+    if (identical(test, "WAVK")) {
+        factor.length <- match.arg(factor.length)
+        if (is.null(Window)) {
+            Window = round(0.1 * n)
+        }
+        if (NCOL(q) > 1 | !is.numeric(q) | NROW(q) > 1) {
+            stop("q is not a scalar.")
+        }
+        if (q >= 1 | q <= 0) {
+            stop("q is out of range from 0 to 1.")
+        }
+        if (!is.vector(j) | !is.numeric(j)) {
+            stop("j is not a numeric vector.")
+        }
+        if (factor.length == "user.defined") {
+            kn <- Window[1]
+        }
+        else {
+            kn <- n * q^j
+        }
+        kn <- unique(sort(floor(kn)))
+        kn <- kn[kn > 2 & kn < n]
+        if (length(kn) == 0) {
+            stop("set a proper window.")
+        }
+        if (factor.length == "adaptive.selection" & length(kn) <
+            3) {
+            stop("number of possible windows is not enough for adaptive selection. Change parameters 'q' and/or 'j'.")
+        }
+    }
+    B <- round(B)
+    if (B <= 0) {
+        stop("number of bootstrap samples B must be positive.")
+    }
+    if (!is.null(ar.order) & (NCOL(ar.order) > 1 | !is.numeric(ar.order) |
+                              NROW(ar.order) > 1)) {
+        stop("ar.order is not a scalar.")
+    }
+    if (!is.null(ar.order) && ar.order < 0) {
+        stop("ar.order must be non-negative.")
+    }
+    Y <- array(data = NA, c(n, B))
+    t <- c(1:n)/n
+    pheta <- ARest(x, ar.order = ar.order, ar.method = ar.method,
+                   ic = ic)
+    if (length(pheta) > 0) {
+        names(pheta) <- paste(rep("phi_", length(pheta)), c(1:length(pheta)),
+                              sep = "")
+        tmp <- stats::filter(x, pheta, sides = 1)
+        Z <- x[(length(pheta) + 1):n] - tmp[length(pheta):(n -
+                                                               1)]
+        for (i in 1:B) {
+            e <- sample(Z, size = n, replace = TRUE)
+            Y[, i] <- arima.sim(list(order = c(length(pheta),
+                                               0, 0), ar = pheta), n = n, innov = e)
+        }
+    }
+    else {
+        Z <- x
+        for (i in 1:B) {
+            Y[, i] <- sample(Z, size = n, replace = TRUE)
+        }
+    }
+    Z <- na.omit(Z) - mean(Z)
+    ESTIMATE <- list(length(pheta), pheta)
+    names(ESTIMATE) <- c("AR_order", "AR_coefficients")
+    if (test == "t") {
+        METHOD <- "Sieve-bootstrap Student's t-test for a linear trend"
+        ALTERNATIVE <- "linear trend."
+        STATISTIC <- summary(lm(x ~ t))$coefficients["t", "t value"]
+        names(STATISTIC) <- "Student's t value"
+
+        # Optimization 1: closed-form OLS slope t-statistics
+        # (replaces sapply(..., summary(lm(Y[, i] ~ t)))
+        tc   <- t - mean(t)
+        Sxx  <- sum(tc^2)
+        beta <- drop(crossprod(tc, Y)) / Sxx
+        sst  <- colSums(Y^2) - n * colMeans(Y)^2
+        sse  <- sst - beta^2 * Sxx
+        boot.stat <- beta / sqrt(sse / (n - 2) / Sxx)
+
+    }
+    if (test == "MK") {
+        METHOD <- "Sieve-bootstrap Mann--Kendall's trend test"
+        ALTERNATIVE <- "monotonic trend."
+        STATISTIC <- mann_kendall_tau(x)
+        names(STATISTIC) <- "Mann--Kendall's tau"
+        boot.stat <- sapply(1:dim(Y)[2], function(i) mann_kendall_tau(Y[,
+                                                                        i]))
+    }
+    if (test == "WAVK") {
+        METHOD <- "Sieve-bootstrap WAVK trend test"
+        ALTERNATIVE <- "(non-)monotonic trend."
+        if (length(kn) < 3) {
+            kn_opt <- kn[1]
+            boot.stat <- sapply(1:dim(Y)[2], function(j) WAVK(Y[,
+                                                                j], kn_opt)$Tns)
+        }
+        else {
+            s <- array(data = NA, c(length(kn), B))
+            for (i in 1:length(kn)) {
+                s[i, ] <- sapply(1:dim(Y)[2], function(j) WAVK(Y[,
+                                                                 j], kn[i])$Tns)
+            }
+            s <- t(apply(s, 1, sort))
+            distance <- sapply(1:(length(kn) - 1), function(x) dist(s[x:(x +
+                                                                             1), ]))
+            argmin <- which.min(distance)
+            kn_opt <- kn[argmin]
+            boot.stat <- s[argmin, ]
+        }
+        STATISTIC <- WAVK(x, kn_opt)$Tns
+        names(STATISTIC) <- "WAVK test statistic"
+        PARAMETER <- kn_opt
+        names(PARAMETER) <- "moving window"
+    }
+    P.VALUE <- mean(abs(boot.stat) >= abs(STATISTIC))
+    if (test == "WAVK") {
+        structure(list(method = METHOD, data.name = DNAME, statistic = STATISTIC,
+                       p.value = P.VALUE, alternative = ALTERNATIVE, estimate = ESTIMATE,
+                       parameter = PARAMETER), class = "htest")
+    }
+    else {
+        structure(list(method = METHOD, data.name = DNAME, statistic = STATISTIC,
+                       p.value = P.VALUE, alternative = ALTERNATIVE, estimate = ESTIMATE),
+                  class = "htest")
+    }
 }
 
-# Build a fixed copy of funtimes::notrend_test
-.build_notrend <- function(lm_closed_form = TRUE, batch_ar = FALSE) {
-    src <- deparse(funtimes::notrend_test)
-
-    # Optimization 2
-    if (batch_ar) {
-        sample_line <- grep("e <- sample\\(Z, size = n, replace = TRUE\\)", src)[1]
-        if (is.na(sample_line)) stop("Anchor for the AR bootstrap loop was not found.")
-        for_lines  <- grep("^\\s*for \\(", src[seq_len(sample_line)])
-        loop_start <- max(for_lines)
-        loop_end   <- .stmt_end(src, loop_start)
-
-        batch_code <- c(
-            "        burn <- 100  # burn-in so the AR process reaches stationarity",
-            "        E <- matrix(sample(Z, size = (n + burn) * B, replace = TRUE),",
-            "                    nrow = n + burn, ncol = B)",
-            "        if (length(pheta) > 0) {",
-            "            Yf <- stats::filter(E, filter = pheta, method = 'recursive')",
-            "            Y  <- matrix(as.numeric(Yf), nrow = n + burn)[(burn + 1):(n + burn), , drop = FALSE]",
-            "        } else {",
-            "            Y  <- E[(burn + 1):(n + burn), , drop = FALSE]",
-            "        }"
-        )
-        src <- c(src[seq_len(loop_start - 1)], batch_code,
-                 if (loop_end < length(src)) src[(loop_end + 1):length(src)])
+# Final version includes Optimization 1 and 2
+notrend_fast <- function (x, B = 1000, test = c("t", "MK", "WAVK"), ar.method = "HVK",
+                          ar.order = NULL, ic = "BIC", factor.length = c("user.defined",
+                                                                         "adaptive.selection"), Window = NULL, q = 3/4, j = c(8:11))
+{
+    DNAME <- deparse(substitute(x))
+    if (NCOL(x) > 1 | !is.numeric(x)) {
+        stop("x is not a vector or univariate time series.")
     }
-
-    # Optimization 1
-    if (lm_closed_form) {
-        k <- grep("boot.stat <- sapply.*summary\\(lm", src)[1]
-        if (is.na(k)) stop("Anchor for the lm bootstrap statistic was not found.")
-        k_end <- .stmt_end(src, k)
-
-        fast_lm <- c(
-            "        boot.stat <- {",
-            "            n    <- nrow(Y)",
-            "            tc   <- t - mean(t)                         # centered time index",
-            "            Sxx  <- sum(tc^2)",
-            "            beta <- drop(crossprod(tc, Y)) / Sxx        # OLS slope, all columns",
-            "            sst  <- colSums(Y^2) - n * colMeans(Y)^2    # total sum of squares",
-            "            sse  <- sst - beta^2 * Sxx                  # residual sum of squares",
-            "            beta / sqrt(sse / (n - 2) / Sxx)            # slope t-statistics",
-            "        }"
-        )
-        src <- c(src[seq_len(k - 1)], fast_lm,
-                 if (k_end < length(src)) src[(k_end + 1):length(src)])
+    if (any(is.na(x))) {
+        stop("x contains missing values.")
     }
+    x <- as.vector(x)
+    n <- length(x)
+    test <- match.arg(test)
+    if (identical(test, "WAVK")) {
+        factor.length <- match.arg(factor.length)
+        if (is.null(Window)) {
+            Window = round(0.1 * n)
+        }
+        if (NCOL(q) > 1 | !is.numeric(q) | NROW(q) > 1) {
+            stop("q is not a scalar.")
+        }
+        if (q >= 1 | q <= 0) {
+            stop("q is out of range from 0 to 1.")
+        }
+        if (!is.vector(j) | !is.numeric(j)) {
+            stop("j is not a numeric vector.")
+        }
+        if (factor.length == "user.defined") {
+            kn <- Window[1]
+        }
+        else {
+            kn <- n * q^j
+        }
+        kn <- unique(sort(floor(kn)))
+        kn <- kn[kn > 2 & kn < n]
+        if (length(kn) == 0) {
+            stop("set a proper window.")
+        }
+        if (factor.length == "adaptive.selection" & length(kn) <
+            3) {
+            stop("number of possible windows is not enough for adaptive selection. Change parameters 'q' and/or 'j'.")
+        }
+    }
+    B <- round(B)
+    if (B <= 0) {
+        stop("number of bootstrap samples B must be positive.")
+    }
+    if (!is.null(ar.order) & (NCOL(ar.order) > 1 | !is.numeric(ar.order) |
+                              NROW(ar.order) > 1)) {
+        stop("ar.order is not a scalar.")
+    }
+    if (!is.null(ar.order) && ar.order < 0) {
+        stop("ar.order must be non-negative.")
+    }
+    Y <- array(data = NA, c(n, B))
+    t <- c(1:n)/n
+    pheta <- ARest(x, ar.order = ar.order, ar.method = ar.method,
+                   ic = ic)
+    if (length(pheta) > 0) {
+        names(pheta) <- paste(rep("phi_", length(pheta)), c(1:length(pheta)),
+                              sep = "")
+        tmp <- stats::filter(x, pheta, sides = 1)
+        Z <- x[(length(pheta) + 1):n] - tmp[length(pheta):(n -
+                                                               1)]
 
-    fn <- eval(parse(text = paste(src, collapse = "\n")))
-    environment(fn) <- asNamespace("funtimes")   # internal helpers still resolve
-    fn
+        # Optimization 2: generates fake series all at once with matrix
+        # (replaces the for-loop calling sample() + arima.sim() B times)
+        burn <- 100
+        E <- matrix(sample(Z, size = (n + burn) * B, replace = TRUE),
+                    nrow = n + burn, ncol = B)
+        Yf <- stats::filter(E, filter = pheta, method = "recursive")
+        Y  <- matrix(as.numeric(Yf), nrow = n + burn)[(burn + 1):(n + burn), , drop = FALSE]
+
+    }
+    else {
+        Z <- x
+        for (i in 1:B) {
+            Y[, i] <- sample(Z, size = n, replace = TRUE)
+        }
+    }
+    Z <- na.omit(Z) - mean(Z)
+    ESTIMATE <- list(length(pheta), pheta)
+    names(ESTIMATE) <- c("AR_order", "AR_coefficients")
+    if (test == "t") {
+        METHOD <- "Sieve-bootstrap Student's t-test for a linear trend"
+        ALTERNATIVE <- "linear trend."
+        STATISTIC <- summary(lm(x ~ t))$coefficients["t", "t value"]
+        names(STATISTIC) <- "Student's t value"
+
+        # Including Optimization 1 from above
+
+        tc   <- t - mean(t)
+        Sxx  <- sum(tc^2)
+        beta <- drop(crossprod(tc, Y)) / Sxx
+        sst  <- colSums(Y^2) - n * colMeans(Y)^2
+        sse  <- sst - beta^2 * Sxx
+        boot.stat <- beta / sqrt(sse / (n - 2) / Sxx)
+
+    }
+    if (test == "MK") {
+        METHOD <- "Sieve-bootstrap Mann--Kendall's trend test"
+        ALTERNATIVE <- "monotonic trend."
+        STATISTIC <- mann_kendall_tau(x)
+        names(STATISTIC) <- "Mann--Kendall's tau"
+        boot.stat <- sapply(1:dim(Y)[2], function(i) mann_kendall_tau(Y[,
+                                                                        i]))
+    }
+    if (test == "WAVK") {
+        METHOD <- "Sieve-bootstrap WAVK trend test"
+        ALTERNATIVE <- "(non-)monotonic trend."
+        if (length(kn) < 3) {
+            kn_opt <- kn[1]
+            boot.stat <- sapply(1:dim(Y)[2], function(j) WAVK(Y[,
+                                                                j], kn_opt)$Tns)
+        }
+        else {
+            s <- array(data = NA, c(length(kn), B))
+            for (i in 1:length(kn)) {
+                s[i, ] <- sapply(1:dim(Y)[2], function(j) WAVK(Y[,
+                                                                 j], kn[i])$Tns)
+            }
+            s <- t(apply(s, 1, sort))
+            distance <- sapply(1:(length(kn) - 1), function(x) dist(s[x:(x +
+                                                                             1), ]))
+            argmin <- which.min(distance)
+            kn_opt <- kn[argmin]
+            boot.stat <- s[argmin, ]
+        }
+        STATISTIC <- WAVK(x, kn_opt)$Tns
+        names(STATISTIC) <- "WAVK test statistic"
+        PARAMETER <- kn_opt
+        names(PARAMETER) <- "moving window"
+    }
+    P.VALUE <- mean(abs(boot.stat) >= abs(STATISTIC))
+    if (test == "WAVK") {
+        structure(list(method = METHOD, data.name = DNAME, statistic = STATISTIC,
+                       p.value = P.VALUE, alternative = ALTERNATIVE, estimate = ESTIMATE,
+                       parameter = PARAMETER), class = "htest")
+    }
+    else {
+        structure(list(method = METHOD, data.name = DNAME, statistic = STATISTIC,
+                       p.value = P.VALUE, alternative = ALTERNATIVE, estimate = ESTIMATE),
+                  class = "htest")
+    }
 }
 
-# Intermediate version
-notrend_v1 <- .build_notrend(lm_closed_form = TRUE, batch_ar = FALSE)
-
-# Final core
-.notrend_core <- .build_notrend(lm_closed_form = TRUE, batch_ar = TRUE)
-
-# Final version and validation checking
-notrend_fast <- function(x, B = 1000, ...) {
-    if (!is.numeric(x))
-        stop("'x' must be a numeric vector or time series.", call. = FALSE)
-    if (anyNA(x))
-        stop("'x' contains NA values; remove or impute them first.", call. = FALSE)
-    if (length(x) < 10)
-        stop("'x' is too short (need at least 10 observations).", call. = FALSE)
-    if (stats::var(x) == 0)
-        stop("'x' is constant; the test is undefined.", call. = FALSE)
-    if (!is.numeric(B) || length(B) != 1 || is.na(B) || B < 1)
-        stop("'B' must be a single positive number.", call. = FALSE)
-    .notrend_core(x, B = B, ...)
-}
+# Naming environments
+environment(notrend_v1)   <- asNamespace("funtimes")
+environment(notrend_fast) <- asNamespace("funtimes")
